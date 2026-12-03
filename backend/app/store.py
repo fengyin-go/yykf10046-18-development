@@ -30,18 +30,43 @@ class Store:
     def connect(self):
         return sqlite3.connect(self.path, timeout=10)
 
+    @staticmethod
+    def _write_records(db, module, records):
+        # UPSERT：试算子系统会引入种子里没有的新模块键（model_trial）。
+        db.execute(
+            "INSERT INTO modules (name, records) VALUES (?, ?) "
+            "ON CONFLICT(name) DO UPDATE SET records=excluded.records",
+            (module, json.dumps(records, ensure_ascii=False)),
+        )
+
     @contextmanager
     def edit(self, module):
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             records = self.read(db, module)
-            token = self.active.set((db, module, records))
+            token = self.active.set((db, {module: records}))
             try:
                 yield
-                db.execute(
-                    "UPDATE modules SET records=? WHERE name=?",
-                    (json.dumps(records, ensure_ascii=False), module),
-                )
+                self._write_records(db, module, records)
+            finally:
+                self.active.reset(token)
+
+    @contextmanager
+    def edit_many(self, modules):
+        """一个写事务里同时读取并回写多个模块的 JSON 记录。
+
+        模型试算导入需要同时落「试算凭单」和「model 正式登记」两份数据，
+        必须在同一事务内完成，避免登记成功而凭单状态丢失。
+        """
+        names = list(dict.fromkeys(modules))
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            records_map = {name: self.read(db, name) for name in names}
+            token = self.active.set((db, records_map))
+            try:
+                yield records_map
+                for name, records in records_map.items():
+                    self._write_records(db, name, records)
             finally:
                 self.active.reset(token)
 
@@ -58,8 +83,10 @@ class Store:
     def rows(self, module):
         active = self.active.get()
         if active:
-            db, current, records = active
-            return records if module == current else self.read(db, module)
+            db, records_map = active
+            if module in records_map:
+                return records_map[module]
+            return self.read(db, module)
         with closing(self.connect()) as db:
             return self.read(db, module)
 

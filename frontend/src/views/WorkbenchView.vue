@@ -15,6 +15,9 @@
       </div>
     </header>
 
+    <ModelTrialPanel v-if="meta.key === 'model'" @imported="reload" />
+    <ComparisonTrialPanel v-else-if="meta.key === 'comparison'" :initial-voucher="initialVoucher" @changed="reload" />
+
     <div class="stat-row">
       <article v-for="item in stats" :key="item.label" class="stat-card">
         <span class="stat-label">{{ item.label }}</span>
@@ -47,7 +50,7 @@
       </thead>
       <tbody>
         <tr v-for="row in rows" :key="String(row.id)" :data-testid="`row-${row.id}`" :data-status="String(row.status)">
-          <td v-for="column in meta.fields" :key="column">{{ row[column] ?? '—' }}</td>
+          <td v-for="column in meta.fields" :key="column" :title="cellTitle(column, row[column])">{{ formatCell(column, row[column]) }}</td>
           <td>{{ row.status }}</td>
           <td class="row-actions">
             <button
@@ -95,6 +98,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { useRoute } from 'vue-router'
 
 import {
   createEntry,
@@ -104,8 +108,13 @@ import {
   runAction as applyAction,
 } from '@/api/backend-service'
 import type { EntryRow } from '@/data/types'
+import ModelTrialPanel from '@/views/model/ModelTrialPanel.vue'
+import ComparisonTrialPanel from '@/views/comparison/ComparisonTrialPanel.vue'
 
 const props = defineProps<{ moduleKey: string }>()
+const route = useRoute()
+// 模型导入成功后带 ?voucher=TV-... 跳到对比视图，对比面板据此立即重跑实际工件。
+const initialVoucher = computed(() => (typeof route.query.voucher === 'string' ? route.query.voucher : ''))
 const meta = moduleMeta(props.moduleKey)
 const rows = ref<EntryRow[]>([])
 const total = ref(0)
@@ -133,6 +142,18 @@ const statusSummary = computed(() =>
 function resetFilters() {
   filters.value = {}
   void reload()
+}
+
+// 工件指纹等长字段在表格里截断显示，悬停可看完整值。
+function formatCell(column: string, value: string | number | boolean | undefined): string {
+  if (value === undefined || value === null || value === '') return '—'
+  const text = String(value)
+  if (column === '工件SHA256' && text.length > 18) return `${text.slice(0, 12)}…${text.slice(-6)}`
+  return text
+}
+
+function cellTitle(column: string, value: string | number | boolean | undefined): string {
+  return column === '工件SHA256' && value ? String(value) : ''
 }
 
 async function exportRows() {
@@ -192,3 +213,9 @@ async function reload() {
 
 onMounted(reload)
 </script>
+
+<style scoped>
+.data-table td {
+  word-break: break-word;
+}
+</style>
